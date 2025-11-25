@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sorteo 00-99 con Sincronización Real-Time</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen p-4 sm:p-8">
+
+    <div id="app-container" class="max-w-4xl mx-auto bg-white shadow-xl rounded-xl p-6 sm:p-10">
+        <h1 class="text-3xl sm:text-4xl font-extrabold text-gray-800 mb-2 text-center">
+            🎲 Generador de Sorteo 00-99
+        </h1>
+        <p class="text-center text-gray-500 mb-6">
+            Selecciona tus números. Las elecciones se guardan y sincronizan en todos tus dispositivos.
+        </p>
+
+        <div class="flex flex-col sm:flex-row justify-between items-center mb-6 p-4 bg-blue-50 rounded-lg border border-blue-200">
+            <button id="btn-limpiar" class="w-full sm:w-auto px-6 py-2 bg-red-500 text-white font-semibold rounded-lg shadow-md hover:bg-red-600 transition duration-300 disabled:opacity-50" disabled>
+                Limpiar Selecciones
+            </button>
+            <div id="user-info" class="text-sm text-gray-600 mt-3 sm:mt-0 sm:text-right">
+                <span id="user-id-display" class="font-mono text-xs block truncate max-w-xs">ID de Usuario: Cargando...</span>
+            </div>
+        </div>
+
+        <div id="loading" class="text-center py-10">
+            <div class="animate-spin inline-block w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full"></div>
+            <p class="mt-3 text-blue-600 font-medium">Conectando a la base de datos...</p>
+        </div>
+
+        <div id="raffle-grid" class="hidden grid grid-cols-10 gap-1.5 sm:gap-2 mx-auto max-w-lg">
+        </div>
+
+        <div class="mt-8 p-4 bg-gray-100 rounded-lg shadow-inner">
+            <strong class="text-gray-700 block mb-2">Números Marcados:</strong> 
+            <span id="numeros-seleccionados" class="text-gray-900 font-mono text-sm sm:text-base break-words">Ninguno</span>
+        </div>
+
+    </div>
+
+    <script type="module">
+        // Importaciones de Firebase SDK (Versiones modulares estándar, usando 10.5.0)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.5.0/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.5.0/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.5.0/firebase-firestore.js";
+        
+        // --- 1. CONFIGURACIÓN INICIAL ---
+
+        // Credenciales de Firebase de tu proyecto 'juanka69-cced8'
+        const CUSTOM_FIREBASE_CONFIG = {
+            apiKey: "AIzaSyDVWi7DuAk5jniuHFxjnHrputMZUeqjHQw",
+            authDomain: "juanka69-cced8.firebaseapp.com",
+            projectId: "juanka69-cced8",
+            storageBucket: "juanka69-cced8.firebasestorage.app",
+            messagingSenderId: "792617363668",
+            appId: "1:792617363668:web:72461957f712e55138f341",
+            measurementId: "G-TBYBFTHF3L"
+        };
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        
+        const loadingElement = document.getElementById('loading');
+        const raffleGrid = document.getElementById('raffle-grid');
+        const displayNumeros = document.getElementById('numeros-seleccionados');
+        const userIdDisplay = document.getElementById('user-id-display');
+        const btnLimpiar = document.getElementById('btn-limpiar');
+
+        let firebaseConfig;
+        let configIsMissing = false;
+
+        // ** LÓGICA CORREGIDA **: Usa la configuración inyectada o la tuya, y si no hay apiKey, asume un error.
+        if (typeof __firebase_config !== 'undefined') {
+            // 1. Entorno Canvas: usa la configuración inyectada
+            firebaseConfig = JSON.parse(__firebase_config);
+        } else if (CUSTOM_FIREBASE_CONFIG.apiKey && CUSTOM_FIREBASE_CONFIG.projectId) {
+            // 2. Entorno Local: usa la configuración CUSTOM_FIREBASE_CONFIG
+            firebaseConfig = CUSTOM_FIREBASE_CONFIG;
+        } else {
+            // 3. Error: Faltan datos críticos
+            console.error("Firebase NO inicializado. Faltan credenciales críticas (apiKey o projectId).");
+            loadingElement.innerHTML = `<p class="text-red-600 font-bold">ERROR DE CONFIGURACIÓN.</p>
+                                        <p class="text-sm text-gray-700 mt-2">No se puede conectar a la base de datos.</p>
+                                        <p class="text-sm text-gray-700">Por favor, asegúrate de que **apiKey** y **projectId** estén definidos.</p>`;
+            configIsMissing = true;
+        }
+
+
+        let app, auth, db;
+        
+        if (!configIsMissing) {
+            // Inicializar Firebase
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+        }
+
+        // Variables de estado
+        let userId = null;
+        let selectedNumbers = [];
+        let dbReady = false;
+        
+        // --- 2. GESTIÓN DE LA BASE DE DATOS (Sin cambios) ---
+
+        const getSelectionDocRef = (uid) => {
+            const collectionPath = `/artifacts/${appId}/users/${uid}/raffle_selections`;
+            return doc(db, collectionPath, 'selections');
+        };
+
+        async function saveSelectionToDB(newSelection) {
+            if (!userId || !dbReady) {
+                console.error("Database not ready or User ID missing. Cannot save.");
+                return; 
+            }
+
+            try {
+                await setDoc(getSelectionDocRef(userId), { 
+                    numbers: newSelection,
+                    updatedAt: new Date()
+                }, { merge: true });
+                console.log("Selección guardada en Firestore.");
+            } catch (error) {
+                console.error("Error al guardar la selección en Firestore:", error);
+            }
+        }
+
+        // --- 3. FUNCIONES DE UI Y LÓGICA DE NEGOCIO (Sin cambios) ---
+
+        function updateDisplay() {
+            selectedNumbers.sort((a, b) => parseInt(a) - parseInt(b));
+            displayNumeros.textContent = selectedNumbers.length > 0 ? selectedNumbers.join(', ') : 'Ninguno';
+            btnLimpiar.disabled = selectedNumbers.length === 0;
+        }
+
+        function renderGridState() {
+            document.querySelectorAll('#raffle-grid .number-cell').forEach(cell => {
+                const numero = cell.dataset.numero;
+                const isSelected = selectedNumbers.includes(numero);
+                
+                if (isSelected) {
+                    cell.classList.remove('bg-gray-200', 'text-gray-800', 'hover:bg-gray-300');
+                    cell.classList.add('bg-red-500', 'text-white', 'hover:bg-red-400');
+                } else {
+                    cell.classList.remove('bg-red-500', 'text-white', 'hover:bg-red-400');
+                    cell.classList.add('bg-gray-200', 'text-gray-800', 'hover:bg-gray-300');
+                }
+            });
+
+            updateDisplay();
+        }
+
+        function handleCellClick(event) {
+            const cell = event.target.closest('.number-cell'); 
+            if (!cell) return;
+
+            const numeroClickeado = cell.dataset.numero;
+            
+            if (!numeroClickeado || !dbReady) return;
+
+            const isSelected = selectedNumbers.includes(numeroClickeado);
+
+            let newSelection;
+            if (isSelected) {
+                newSelection = selectedNumbers.filter(n => n !== numeroClickeado);
+            } else {
+                newSelection = [...selectedNumbers, numeroClickeado];
+            }
+            
+            saveSelectionToDB(newSelection);
+        }
+
+        function initGrid() {
+            if (raffleGrid.children.length > 0) return; 
+            
+            const fragment = document.createDocumentFragment();
+            for (let i = 0; i < 100; i++) {
+                const numero = String(i).padStart(2, '0'); 
+                const cell = document.createElement('div');
+                
+                cell.textContent = numero;
+                cell.dataset.numero = numero; 
+                
+                cell.className = 'number-cell cursor-pointer p-2 rounded-lg font-semibold text-center transition duration-150 shadow-sm';
+                cell.classList.add('bg-gray-200', 'text-gray-800', 'hover:bg-gray-300'); 
+                
+                cell.addEventListener('click', handleCellClick);
+                fragment.appendChild(cell);
+            }
+            raffleGrid.appendChild(fragment);
+            raffleGrid.classList.remove('hidden');
+        }
+        
+        // --- 4. GESTIÓN DEL ESTADO DE LA APLICACIÓN (AUTH & DB LISTENERS) ---
+
+        // 4.1. Configuración de Autenticación
+        if (!configIsMissing) {
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    userId = user.uid;
+                    userIdDisplay.textContent = `ID de Usuario: ${userId}`;
+                    dbReady = true;
+
+                    initGrid(); 
+                    setupRealtimeListener();
+
+                } else {
+                    try {
+                        // Se elimina signInWithCustomToken ya que no tienes initialAuthToken definido.
+                        await signInAnonymously(auth);
+                    } catch(error) {
+                        console.error("Error de autenticación:", error);
+                        loadingElement.innerHTML = `<p class="text-red-600">Error al autenticar. Revise la consola y sus credenciales.</p>`;
+                    }
+                }
+            });
+        }
+
+        // 4.2. Oyente en Tiempo Real (Sincronización de datos)
+        function setupRealtimeListener() {
+            if (!userId) return;
+
+            const docRef = getSelectionDocRef(userId);
+
+            const unsubscribe = onSnapshot(docRef, (docSnapshot) => {
+                loadingElement.classList.add('hidden'); 
+                
+                if (docSnapshot.exists()) {
+                    const data = docSnapshot.data();
+                    selectedNumbers = Array.isArray(data.numbers) ? data.numbers : [];
+                    console.log("Datos recibidos de Firestore:", selectedNumbers.length, "números.");
+                } else {
+                    selectedNumbers = [];
+                }
+                
+                renderGridState(); 
+            }, (error) => {
+                console.error("Error al escuchar cambios en Firestore:", error);
+                loadingElement.innerHTML = `<p class="text-red-600">Error de conexión. Revise la consola y permisos de Firestore.</p>`;
+            });
+
+        }
+        
+        // --- 5. LÓGICA DEL BOTÓN LIMPIAR (Sin cambios) ---
+        btnLimpiar.addEventListener('click', function() {
+            if (!dbReady || selectedNumbers.length === 0) return; 
+
+            if (window.confirm('¿Desea eliminar TODOS los números seleccionados? Esta acción se sincronizará.')) {
+                saveSelectionToDB([]); 
+            }
+        });
+    </script>
+
+</body>
+</html>
